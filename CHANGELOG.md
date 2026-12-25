@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.2.5 — ad creation, editing and Telegram review tracking
 
 - New ad forms use a separate request ID per draft. Retrying a saved draft returns the existing ad, including after a photo upload or when that purchase used the last of the balance. Validation errors now identify the field.
 - Choosing a library text in the edit dialog fills the actual ad text. A confirmed, ignored JSON edit of a running ad gets one form retry. Each account keeps its own API test results. Run the edit probe again if the account used a special format or pause setting before this update.
