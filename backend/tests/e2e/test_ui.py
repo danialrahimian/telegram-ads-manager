@@ -747,6 +747,29 @@ def test_mobile_ads_cards_filters_and_bulk_bar(browser, ctx, stack: Stack, shot)
     mctx.close()
 
 
+def test_direct_create_edit_and_review(page, stack: Stack):
+    stack.set_balance("a", 10)
+    _nav(page, "/accounts/psychonet/ads/new")
+    page.locator("#username").fill("@newchannel")
+    page.locator("#text").fill("آگهی تازه")
+    page.locator("#budget").fill("1")
+    page.get_by_role("button", name="ساخت و ارسال برای بررسی").click()
+    expect(page).to_have_url(re.compile(r"/ads/\d+$"))
+    ad_id = int(page.url.split("/")[-1])
+    expect(page.locator("h1").get_by_text("در بررسی", exact=True)).to_be_visible()
+    stack.review("a", ad_id, "decline")
+    page.get_by_role("button", name="همگام‌سازی").click()
+    expect(page.get_by_text("دلیل رد شدن", exact=True)).to_be_visible(timeout=45000)
+    page.get_by_role("button", name="ویرایش", exact=True).first.click()
+    page.locator("#ad-text").fill("متن اصلاح شده")
+    page.get_by_role("button", name="ذخیره و ارسال برای بررسی").click()
+    expect(page.locator("h1").get_by_text("در بررسی", exact=True)).to_be_visible()
+    expect(page.get_by_text("دلیل رد شدن", exact=True)).not_to_be_visible()
+    stack.review("a", ad_id)
+    page.get_by_role("button", name="همگام‌سازی").click()
+    expect(page.locator("h1").get_by_text("در حال اجرا", exact=True)).to_be_visible(timeout=45000)
+
+
 def test_no_browser_errors(errors):
     # HTTP 4xx answers we triggered on purpose (wrong password, low balance) show up as
     # "Failed to load resource"; anything else is a real JavaScript error.

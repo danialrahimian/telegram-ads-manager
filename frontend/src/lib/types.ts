@@ -149,7 +149,7 @@ export interface Summary {
   attributed_28: Attributed;
   attributed_today: Attributed;
   roas_28: number | null;
-  counts: { running: number; review: number; declined: number; total: number };
+  counts: { running: number; review: number; ready: number; declined: number; total: number };
   balance: { account: number; on_ads: number; spent_total: number; on_running_ads: number };
   target_cost_per_customer: number;
 }
@@ -541,6 +541,7 @@ export type BulkItemStatus =
   | "pending"
   | "submitted"
   | "in_review"
+  | "ready_for_review"
   | "approved"
   | "declined"
   | "retired"

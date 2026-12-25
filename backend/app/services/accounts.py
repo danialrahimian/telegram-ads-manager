@@ -1,6 +1,7 @@
 """Accounts: create/edit, connections (Telegram Ads token, sales bot API key) and health checks."""
 
 import contextlib
+import math
 import re
 from typing import Any
 
@@ -92,6 +93,10 @@ def validate_settings_patch(patch: dict[str, Any]) -> dict[str, Any]:
                 num = float(v)
             except (TypeError, ValueError):
                 raise AppError(f"مقدار {k} باید عدد باشد.") from None
+            if not math.isfinite(num):
+                raise AppError(f"مقدار {k} باید عدد معتبر باشد.")
+            if k in ("bulk_max_in_review", "bulk_batch_size") and (num < 1 or not num.is_integer()):
+                raise AppError("تعداد آگهی در دسته و سقف بررسی هم‌زمان باید عدد صحیح مثبت باشند.")
             if num < 0:
                 raise AppError(f"مقدار {k} نمی‌تواند منفی باشد.")
             if k == "min_initial_budget" and num <= 0:

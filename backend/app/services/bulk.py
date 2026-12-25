@@ -25,6 +25,7 @@ add no money and do not count against the top-up cap); initial budgets have thei
 Item status: pending → submitted → in_review → approved → (replace: retired) | declined | failed | skipped.
 """
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -51,18 +52,20 @@ from app.services import (
     tracking,
 )
 from app.services.accounts import settings_of
-from app.services.sync import start_code_of, target_summary
+from app.services.sync import decline_reason, start_code_of, target_summary
 
 log = get_logger("bulk")
 KINDS = ("content", "referral", "replace")
 MODES = ("replace", "inplace")
-OPEN_ITEM = ("pending", "submitted", "in_review")
+IN_FLIGHT = ("submitted", *actions.IN_REVIEW)
+OPEN_ITEM = ("pending", *IN_FLIGHT)
 FINAL_ITEM = ("retired", "failed", "skipped", "declined")
-CAP_KEY = "tg_capabilities"
+CAP_KEY = "tg_capabilities:"
 STATUS_LABEL = {
     "pending": "در انتظار",
     "submitted": "ارسال شد",
     "in_review": "در بررسی تلگرام",
+    actions.READY: "ارسال‌نشده برای بررسی",
     "approved": "تأیید شد",
     "declined": "رد شد",
     "retired": "قدیمی بازنشسته شد",
@@ -75,8 +78,8 @@ REVIEW_WARNING = "به بررسی تلگرام می‌رود و تا تأیید 
 # ---------------------------------------------------------------- capabilities
 
 
-async def capabilities(s: AsyncSession) -> dict[str, Any]:
-    cap = await app_settings.get(s, CAP_KEY, None) or {}
+async def capabilities(s: AsyncSession, account_id: int) -> dict[str, Any]:
+    cap = await app_settings.get(s, CAP_KEY + str(account_id), None) or {}
     return {
         "delete_ad": cap.get("delete_ad", "unknown"),
         "edit_photo": cap.get("edit_photo", "unknown"),
@@ -96,13 +99,21 @@ def edit_format(cap: dict[str, Any]) -> str:
     return cap["edit_format"] if cap.get("edit_format") in FORMATS else "json"
 
 
-def edits_blocked(cap: dict[str, Any]) -> bool:
-    """In-place text/link edits cannot work: no format applied them and pausing first did not help either."""
-    return cap.get("edit_format") == "none" and cap.get("edit_pause") != "yes"
+def edits_blocked(cap: dict[str, Any], ad_id: int, text: str | None) -> bool:
+    """Only a repeat of the exact failed probe is known to be ineffective."""
+    probe = cap.get("edit_probe") or {}
+    return (
+        bool(text)
+        and any(step.get("sent", {}).get("text") == text for step in probe.get("trace", []))
+        and probe.get("ad_id") == ad_id
+        and probe.get("result") == "none"
+        and cap.get("edit_pause") != "yes"
+        and now_ts() - probe.get("ts", 0) < 3600
+    )
 
 
 EDIT_NOT_APPLIED = (
-    "آزمایش ویرایش نشان داد Telegram Ads API تغییر متن و لینک آگهی موجود را اعمال نمی‌کند؛ "
+    "تلگرام در آزمایش اخیر تغییر متن این آگهی را اعمال نکرد. آزمایش را تکرار کنید یا "
     "حالت «جایگزینی» را انتخاب کنید (آگهی تازه با متن جدید ساخته می‌شود)."
 )
 CONTENT_TYPE = {"json": "application/json", "form": "application/x-www-form-urlencoded", "query": "GET ?query"}
@@ -122,6 +133,8 @@ async def probe_edit(s: AsyncSession, acc: Account, ad_id: int, text: str, allow
     """
     from app.services.ads import validate_text
 
+    if acc.automation_paused:
+        raise AppError("اقدام‌های این حساب متوقف است.", code="automation_paused")
     text = validate_text(text)
     row = (await s.execute(select(Ad).where(Ad.account_id == acc.id, Ad.ad_id == ad_id))).scalar_one_or_none()
     if row is None:
@@ -155,24 +168,31 @@ async def probe_edit(s: AsyncSession, acc: Account, ad_id: int, text: str, allow
                 if entry["applied"]:
                     result = fmt
                     break
-                if after.get("status") in actions.IN_REVIEW and before.get("status") not in actions.IN_REVIEW:
+                if after.get("status") in actions.IN_REVIEW and entry["answer"]["ok"]:
                     # Accepted into review with the old text showing: another format would only re-send it.
                     result = "pending"
                     break
+            if result == "none" and not any(t["answer"]["ok"] for t in trace):
+                raise AppError(f"تلگرام ویرایش را نپذیرفت: {trace[-1]['answer']['error']}")
             if result == "none":
                 title_stored = await _probe_title(c, ad_id, str(before.get("title") or ""), trace)
                 if allow_pause:
                     if await _probe_pause(c, ad_id, text, before, trace):
                         result = "pause"
                     after = (await c.ads_by_id([ad_id])).get(ad_id) or after
-            if result in FORMATS or result == "pause":
+                    if result == "none" and after.get("status") in actions.IN_REVIEW:
+                        result = "pending"
+            if result in FORMATS or result in ("pause", "pending"):
                 after, note = await actions.submit_if_ready(c, ad_id, after)
     except TelegramAdsError as e:
         raise AppError(f"آزمایش انجام نشد: {e.friendly}") from None
     if isinstance(after, dict) and after:
         row.text = str(after.get("text") or row.text)
         row.status = str(after.get("status") or row.status)
-    cap = dict(await app_settings.get(s, CAP_KEY, None) or {})
+        row.decline_reason = decline_reason(after)
+        row.is_paused = bool(after.get("is_paused", row.is_paused))
+    account_id = acc.id
+    cap = await capabilities(s, account_id)
     if result in FORMATS:
         cap["edit_format"], cap["edit_pause"] = result, "unknown"
     elif result in ("none", "pause"):
@@ -181,7 +201,7 @@ async def probe_edit(s: AsyncSession, acc: Account, ad_id: int, text: str, allow
             cap["edit_pause"] = "yes" if result == "pause" else "no"
     cap["edit_probe"] = {"ts": now_ts(), "ad_id": ad_id, "result": result, "trace": trace}
     cap["checked_ts"], cap["source"] = now_ts(), f"edit probe on ad {ad_id}"
-    await app_settings.put(s, CAP_KEY, cap)
+    await app_settings.put(s, CAP_KEY + str(account_id), cap)
     events.log(
         s,
         "tg_edit_probe",
@@ -214,7 +234,8 @@ async def probe_edit(s: AsyncSession, acc: Account, ad_id: int, text: str, allow
     }
     return {
         "result": result,
-        "message": messages[result] + (f" {note}" if note else ""),
+        "message": note or messages[result],
+        "warning": note,
         "trace": trace,
         "title_stored": title_stored,
     }
@@ -275,12 +296,12 @@ async def _probe_pause(c: Any, ad_id: int, text: str, before: dict[str, Any], tr
     return bool(entry["applied"])
 
 
-async def set_capability(s: AsyncSession, name: str, value: str, source: str) -> None:
-    cap = dict(await app_settings.get(s, CAP_KEY, None) or {})
+async def set_capability(s: AsyncSession, account_id: int, name: str, value: str, source: str) -> None:
+    cap = dict(await app_settings.get(s, CAP_KEY + str(account_id), None) or {})
     cap[name] = value
     cap["checked_ts"] = now_ts()
     cap["source"] = source
-    await app_settings.put(s, CAP_KEY, cap)
+    await app_settings.put(s, CAP_KEY + str(account_id), cap)
 
 
 async def probe(s: AsyncSession, acc: Account) -> dict[str, Any]:
@@ -290,17 +311,19 @@ async def probe(s: AsyncSession, acc: Account) -> dict[str, Any]:
             found = await c.probe_capabilities()
     except TelegramAdsError as e:
         raise AppError(f"آزمایش انجام نشد: {e.friendly}") from None
-    cur = await capabilities(s)
+    account_id = acc.id
+    cur = await capabilities(s, account_id)
     cap = {
+        **cur,
         "delete_ad": found["delete_ad"],
         # A real one-ad test that already answered beats an inconclusive probe.
         "edit_photo": found["edit_photo"] if found["edit_photo"] != "unknown" else cur["edit_photo"],
         "checked_ts": now_ts(),
         "source": "probe",
     }
-    await app_settings.put(s, CAP_KEY, cap)
+    await app_settings.put(s, CAP_KEY + str(account_id), cap)
     events.log(s, "tg_capabilities", account_id=acc.id, actor="user", detail=json.dumps(found))
-    return await capabilities(s)
+    return await capabilities(s, acc.id)
 
 
 # ---------------------------------------------------------------- planning (preview)
@@ -478,7 +501,7 @@ async def plan(s: AsyncSession, acc: Account, body: dict[str, Any], *, live_bala
         a.ad_id: a for a in (await s.execute(select(Ad).where(Ad.account_id == acc.id, Ad.ad_id.in_(ad_ids)))).scalars()
     }
     busy = await _busy_ads(s, acc)
-    caps = await capabilities(s)
+    caps = await capabilities(s, acc.id)
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -497,7 +520,7 @@ async def plan(s: AsyncSession, acc: Account, body: dict[str, Any], *, live_bala
     # Photo: in place only where the API is known (or being tested on one ad) to change a live ad's photo.
     photo_test = False
     if mode == "inplace" and (text or per_ad or kind == "referral"):
-        if edits_blocked(caps):
+        if len(ad_ids) == 1 and edits_blocked(caps, ad_ids[0], per_ad.get(ad_ids[0]) or text):
             errors.append(EDIT_NOT_APPLIED)
         elif caps["edit_pause"] == "yes":
             warnings.append(
@@ -845,6 +868,10 @@ async def create(s: AsyncSession, acc: Account, body: dict[str, Any]) -> BulkOpe
     p = await plan(s, acc, body)
     if p["errors"]:
         raise AppError(p["errors"][0], code="bulk_invalid")
+    # The first batch is planned in a fresh session. Carry the balance just read at confirmation
+    # across the commit, otherwise a previous zero balance can stall the entire replacement.
+    if p["mode"] == "replace":
+        acc.remaining_budget = p["totals"]["account_balance"]
     now = now_ts()
     op = BulkOperation(
         account_id=acc.id,
@@ -1055,6 +1082,7 @@ async def resubmit(s: AsyncSession, acc: Account, op_id: int, item_id: int, text
         raise AppError("متن با قوانین تلگرام نمی‌خواند: " + "؛ ".join(bad))
     params = dict(it.params)
     params["text"] = text
+    params.pop("photo_unconfirmed", None)
     params["variant_id"] = await _variant_for(s, acc, text, f"عملیات گروهی {op.id} (اصلاح)")
     it.params = params
     actions.enqueue(s, acc, "edit_ad", target, params={"text": text}, bulk_item_id=it.id, actor="user")
@@ -1101,15 +1129,15 @@ async def _advance_op(s: AsyncSession, acc: Account, op: BulkOperation, now: int
     ads = {
         a.ad_id: a for a in (await s.execute(select(Ad).where(Ad.account_id == acc.id, Ad.ad_id.in_(ids)))).scalars()
     }
-    caps = await capabilities(s)
+    caps = await capabilities(s, acc.id)
     changed = False
 
     for it in items:
-        if it.status == "in_review":
+        if it.status in actions.IN_REVIEW:
             cand = ads.get((it.new_ad_id if op.mode == "replace" else it.ad_id) or -1)
             if cand is None or cand.gone:
                 it.status, it.error = "failed", "آگهی در تلگرام پیدا نشد"
-            elif cand.status == "declined" or cand.decline_reason:
+            elif cand.status == "declined":
                 it.status, it.decline_reason = "declined", cand.decline_reason or "تلگرام دلیلی اعلام نکرد"
                 events.log(
                     s, "bulk_declined", account_id=acc.id, ad_id=cand.ad_id, level="warn", detail=it.decline_reason
@@ -1117,7 +1145,10 @@ async def _advance_op(s: AsyncSession, acc: Account, op: BulkOperation, now: int
             elif cand.status == "active":
                 expect = (it.params or {}).get("expect") or {}
                 missing = [k for k, v in expect.items() if str(getattr(cand, k) or "").strip() != str(v or "").strip()]
-                if op.mode == "inplace" and missing:
+                if op.mode == "inplace" and it.params.get("photo_unconfirmed"):
+                    it.status = "failed"
+                    it.error = actions.PHOTO_NOT_CONFIRMED
+                elif op.mode == "inplace" and missing:
                     # Approved, yet Telegram still has the old text or link: the edit did not stick.
                     it.status = "failed"
                     it.error = actions.not_applied_message(
@@ -1126,14 +1157,25 @@ async def _advance_op(s: AsyncSession, acc: Account, op: BulkOperation, now: int
                 else:
                     it.status = "approved"
                     it.step = "pause" if op.mode == "replace" else "done"
-                    if it.error and it.error.startswith("آگهی به بررسی تلگرام رفت"):
-                        it.error = ""
+                    it.error = ""
             elif cand.status == actions.READY:
+                if it.status != actions.READY:
+                    it.status, it.updated_ts, changed = actions.READY, now, True
                 # Saved by Telegram but not sent to its moderators (an ad without budget): send it, once.
-                if not any(j.kind == "submit_review" for j in await _jobs_of(s, it.id)):
+                jobs = await _jobs_of(s, it.id)
+                revision = max((j.id for j in jobs if j.kind in ("create_ad", "edit_ad")), default=0)
+                submissions = [j for j in jobs if j.kind == "submit_review" and j.id > revision]
+                if not submissions:
                     actions.enqueue(s, acc, "submit_review", cand.ad_id, actor="bulk", bulk_item_id=it.id)
-                continue
+                    continue
+                last_submit = submissions[-1]
+                if last_submit.status in ("queued", "running"):
+                    continue
+                it.status = "failed"
+                it.error = last_submit.result if last_submit.status == "failed" else actions.REVIEW_NOT_SENT
             else:
+                if cand.status == "in_review" and it.status == actions.READY:
+                    it.status, it.error, it.updated_ts, changed = "in_review", "", now, True
                 continue
             it.updated_ts, changed = now, True
         if it.status != "approved" or it.step in ("", "done"):
@@ -1188,8 +1230,10 @@ async def _advance_op(s: AsyncSession, acc: Account, op: BulkOperation, now: int
     # Next batch of pending items. Replacements also need the balance for their initial budget: what the
     # balance cannot pay for waits for the next wave (withdrawals of the previous wave coming back).
     pending = [i for i in items if i.status == "pending"]
-    in_flight = sum(1 for i in items if i.status in ("submitted", "in_review"))
-    if pending and now - op.last_batch_ts >= int(st["bulk_batch_interval_seconds"]):
+    in_flight = sum(1 for i in items if i.status in IN_FLIGHT)
+    if pending and min(st["bulk_batch_size"], st["bulk_max_in_review"]) < 1:
+        op.note = "تعداد آگهی در دسته و سقف بررسی هم‌زمان را در تنظیمات به دست‌کم ۱ تغییر دهید."
+    elif pending and now - op.last_batch_ts >= int(st["bulk_batch_interval_seconds"]):
         room = min(int(st["bulk_batch_size"]), max(0, int(st["bulk_max_in_review"]) - in_flight))
         sent = 0
         available = acc.remaining_budget - await actions.reserved_new_budget(s, acc)
@@ -1249,8 +1293,7 @@ async def _advance_op(s: AsyncSession, acc: Account, op: BulkOperation, now: int
         if short_of_balance:
             waiting_for = sum(1 for i in items if i.status == "pending")
             in_progress = any(
-                i.status in ("submitted", "in_review") or (i.status == "approved" and i.step not in ("", "done"))
-                for i in items
+                i.status in IN_FLIGHT or (i.status == "approved" and i.step not in ("", "done")) for i in items
             )
             op.note = (
                 f"موج {params_now.get('wave') or 1}: {waiting_for} آگهی منتظر موجودی‌اند (موجودی آزاد "
@@ -1282,9 +1325,14 @@ async def _advance_op(s: AsyncSession, acc: Account, op: BulkOperation, now: int
         op.updated_ts = now
 
 
+# Fast sync, the API and the job worker can all finish at once. Serialize this short DB-only
+# planning step so they cannot queue two purchases with distinct idempotency keys for one item.
+_advance_lock = asyncio.Lock()
+
+
 async def advance(account_id: int) -> int:
     """Move every running operation of the account one step. Returns how many operations were looked at."""
-    async with session_scope() as s:
+    async with _advance_lock, session_scope() as s:
         acc = await s.get(Account, account_id)
         if acc is None:
             return 0
@@ -1323,7 +1371,8 @@ async def store_created_ad(
     ad.tag_id = item.params.get("tag_id") or (await _tag_for_url(s, acc_id, ad.start_code))
     ad.cpm = float(raw.get("cpm") or params.get("cpm") or 0)
     ad.placement = str(raw.get("placement") or params.get("placement") or "")
-    ad.status = str(raw.get("status") or "in_review")
+    ad.status = str(raw.get("status") or "")
+    ad.decline_reason = decline_reason(raw)
     ad.is_paused = bool(raw.get("is_paused"))
     ad.created_date = int(raw.get("created_date") or now)
     ad.target_type, ad.target_label = typ or str(params["target"]["type"]), label
@@ -1335,7 +1384,7 @@ async def store_created_ad(
     ad.synced_ts = now
     ad.note = f"جایگزین آگهی {item.ad_id} (عملیات گروهی)"
     budget.observe(
-        s, ad, float(raw.get("remaining_budget") or params.get("initial_budget") or 0), now, actor="app", kind="topup"
+        s, ad, float(raw.get("remaining_budget", params.get("initial_budget")) or 0), now, actor="app", kind="topup"
     )
     return ad
 

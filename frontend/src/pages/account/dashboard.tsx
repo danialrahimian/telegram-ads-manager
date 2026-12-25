@@ -257,8 +257,9 @@ export default function DashboardPage() {
                   </div>
                   <Progress value={s.balance.on_ads ? (s.balance.on_running_ads / s.balance.on_ads) * 100 : 0} />
                 </div>
-                <div className="grid grid-cols-3 gap-2 pt-1 text-center text-xs">
+                <div className="grid grid-cols-2 gap-2 pt-1 text-center text-xs">
                   <CountBox label="فعال" value={s.counts.running} />
+                  <CountBox label="ارسال‌نشده" value={s.counts.ready} />
                   <CountBox label="در بررسی" value={s.counts.review} />
                   <CountBox label="رد شده" value={s.counts.declined} />
                 </div>

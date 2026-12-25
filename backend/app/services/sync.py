@@ -32,7 +32,7 @@ from app.integrations.bot_api import (
     zone,
 )
 from app.integrations.telegram_ads import TelegramAdsClient, TelegramAdsError
-from app.models import Account, AccountSnapshot, Ad, AdStat, BotTransaction, BotUser, ReferralTag
+from app.models import Account, AccountSnapshot, Ad, AdStat, BotTransaction, BotUser, BulkItem, Event, Job, ReferralTag
 from app.services import bot_diag, budget, events, periods
 from app.services.accounts import apply_account_info, settings_of
 
@@ -45,6 +45,14 @@ RUNNING_STATUSES = {"active", "on_hold", "in_review", "ready_for_review"}
 
 class SyncSkipped(Exception):
     """The account is not configured for this kind of sync."""
+
+
+def decline_reason(raw: dict[str, Any]) -> str:
+    """Only show a refusal for the current revision. Older replies can retain the previous reason."""
+    if raw.get("status") != "declined":
+        return ""
+    reason = raw.get("decline_reason")
+    return str((reason.get("text") if isinstance(reason, dict) else reason) or "")
 
 
 def start_code_of(url: str) -> str:
@@ -118,8 +126,12 @@ async def fast_sync(account_id: int) -> dict[str, Any]:
 
 
 async def _fast_sync(account_id: int) -> dict[str, Any]:
+    from app.services import actions
+
     started = time.monotonic()
     acc, _ = await _load(account_id)
+    async with session_scope() as s:
+        watermark = await s.scalar(select(func.max(Event.id))) or 0
     token = crypto.decrypt(acc.tg_token_enc)
     if not token:
         raise SyncSkipped("no token")
@@ -139,6 +151,19 @@ async def _fast_sync(account_id: int) -> dict[str, Any]:
         a = await s.get(Account, account_id)
         if a is None:
             raise SyncSkipped("account deleted")
+        if a.tg_token_enc != acc.tg_token_enc:
+            raise SyncSkipped("credentials changed")
+        # A paginated list can predate a write that completed while we were fetching it.
+        # Leave those rows alone until the next sync instead of 'undoing' edits or hiding new ads.
+        changed = set(
+            await s.scalars(
+                select(Event.ad_id).where(
+                    Event.id > watermark,
+                    Event.account_id == account_id,
+                    Event.action.in_(("create_ad", "edit_ad", "tg_edit_probe", "submit_review_done")),
+                )
+            )
+        )
         apply_account_info(a, info)
         a.tg_status, a.tg_error, a.tg_checked_ts = "ok", "", now
         tags = {
@@ -152,6 +177,10 @@ async def _fast_sync(account_id: int) -> dict[str, Any]:
             ad_id = int(raw["ad_id"])
             seen.add(ad_id)
             row = existing.get(ad_id)
+            if ad_id in changed and row is not None:
+                for k in totals:
+                    totals[k] += getattr(row, k)
+                continue
             fresh = row is None
             if row is None:
                 row = Ad(account_id=account_id, ad_id=ad_id, remaining_budget=0.0, funded_since_ts=0, empty_since_ts=0)
@@ -181,14 +210,39 @@ async def _fast_sync(account_id: int) -> dict[str, Any]:
             row.target_type, row.target_label = typ, label
             row.target = raw.get("target") or {}
             row.has_photo, row.has_video = bool(raw.get("photo")), bool(raw.get("video"))
-            row.decline_reason = str((raw.get("decline_reason") or {}).get("text") or "")
+            row.decline_reason = decline_reason(raw)
             row.gone = False
             row.synced_ts = now
             for k in totals:
                 totals[k] += getattr(row, k)
         for ad_id, row in existing.items():
             if ad_id not in seen and not row.gone:
-                row.gone = True
+                if ad_id in changed:
+                    for k in totals:
+                        totals[k] += getattr(row, k)
+                else:
+                    row.gone = True
+        # Media IDs are only available in Telegram's response, not in the local ad row.
+        photos = {
+            int(raw["ad_id"]): (raw.get("photo") or {}).get("photo_id")
+            for raw in ads
+            if raw.get("status") == "active" and int(raw["ad_id"]) not in changed and isinstance(raw.get("photo"), dict)
+        }
+        for item in await s.scalars(
+            select(BulkItem).where(
+                BulkItem.account_id == account_id, BulkItem.status.in_(actions.IN_REVIEW), BulkItem.new_ad_id.is_(None)
+            )
+        ):
+            if item.params.get("photo_unconfirmed") and photos.get(item.ad_id) == item.params.get("photo_id"):
+                item.params = {**item.params, "photo_unconfirmed": False}
+        checks = await s.scalars(
+            select(Job).where(
+                Job.account_id == account_id, Job.kind == "check_review", Job.status.in_(actions.IN_REVIEW)
+            )
+        )
+        for check in checks:
+            if check.ad_id in existing:
+                actions.resolve_review(check, existing[check.ad_id])
         await s.flush()
         live = [
             r for r in (await s.execute(select(Ad).where(Ad.account_id == account_id, Ad.gone.is_(False)))).scalars()

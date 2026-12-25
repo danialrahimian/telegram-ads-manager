@@ -49,6 +49,7 @@ export const ITEM_VARIANT: Record<BulkItemStatus, "success" | "warning" | "destr
   pending: "secondary",
   submitted: "info",
   in_review: "info",
+  ready_for_review: "warning",
   approved: "success",
   declined: "destructive",
   retired: "success",

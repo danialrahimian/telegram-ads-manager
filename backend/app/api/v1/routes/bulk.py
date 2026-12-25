@@ -22,7 +22,10 @@ async def list_ops(acc: AccountDep, s: Session) -> dict:
             select(BulkOperation).where(BulkOperation.account_id == acc.id).order_by(BulkOperation.id.desc()).limit(50)
         )
     ).scalars()
-    return {"operations": [await bulk.op_public(s, op) for op in ops], "capabilities": await bulk.capabilities(s)}
+    return {
+        "operations": [await bulk.op_public(s, op) for op in ops],
+        "capabilities": await bulk.capabilities(s, acc.id),
+    }
 
 
 @router.post("/bulk/preview")
@@ -47,7 +50,7 @@ async def create_op(body: BulkIn, acc: AccountDep, s: Session) -> dict:
 
 @router.get("/bulk/capabilities")
 async def get_capabilities(acc: AccountDep, s: Session) -> dict:
-    return await bulk.capabilities(s)
+    return await bulk.capabilities(s, acc.id)
 
 
 @router.post("/bulk/edit-probe")

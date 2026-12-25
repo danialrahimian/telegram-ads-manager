@@ -65,6 +65,7 @@ class AdEditIn(StrictModel):
 
 
 class AdCreateIn(StrictModel):
+    request_id: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{8,64}$")
     kind: Literal["channel", "bot"]
     username: str = Field(max_length=40)
     text: str = Field(max_length=400)

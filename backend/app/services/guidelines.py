@@ -111,8 +111,13 @@ def _host(url: str) -> str:
 def _norm_link(url: str) -> str:
     if not re.match(r"^[a-z]+://", url, re.I):
         url = "https://" + url
-    p = urlparse(url.rstrip(".,!؟?)»"))
-    host = (p.hostname or "").lower().removeprefix("www.").replace("telegram.me", "t.me")
+    try:
+        p = urlparse(url.rstrip(".,!؟?)»"))
+        host = (p.hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+    if host == "telegram.me":
+        host = "t.me"
     return f"{host}{p.path.rstrip('/').lower()}"
 
 

@@ -1,6 +1,7 @@
 from datetime import date
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 
 from app.api.deps import AccountDep, Auth, Session
@@ -138,12 +139,25 @@ async def edit_ad(ad_id: int, body: AdEditIn, acc: AccountDep, s: Session) -> di
     data = body.model_dump(exclude_unset=True)
     if data.pop("clear_tag", False):
         data["tag_id"] = None
-    _, remote, review_note = await ads.edit(s, acc, ad_id, data)
+    ad, remote, review_note = await ads.edit(s, acc, ad_id, data)
     await s.commit()
     return {
         "remote_changed": remote,
-        "message": review_note or ("تغییر به تلگرام فرستاده شد؛ آگهی دوباره بررسی می‌شود." if remote else "ذخیره شد."),
+        **(_delivery(ad, "تغییر ذخیره شد.", review_note) if remote else {"message": "ذخیره شد."}),
     }
+
+
+def _delivery(ad: Ad, message: str, warning: str) -> dict:
+    if not warning:
+        if ad.status == "in_review":
+            message = message.removesuffix(".") + " و برای بررسی تلگرام فرستاده شد."
+        elif ad.status == "declined":
+            warning = f"تلگرام آگهی را رد کرد. {ad.decline_reason}".strip()
+        elif ad.status == actions.READY:
+            warning = actions.REVIEW_NOT_SENT
+        elif not ad.status:
+            warning = "وضعیت بررسی نامشخص است. آگهی‌ها را همگام کنید."
+    return {"status": ad.status, "message": warning or message, "warning": warning}
 
 
 @router.post("", status_code=201)
@@ -151,7 +165,21 @@ async def create_ad(
     acc: AccountDep, s: Session, payload: str = Form(...), photo: UploadFile | None = File(None)
 ) -> dict:
     """multipart: `payload` is the JSON body (AdCreateIn), `photo` an optional image."""
-    body = AdCreateIn.model_validate_json(payload)
+    try:
+        body = AdCreateIn.model_validate_json(payload)
+    except ValidationError as exc:
+        field = str(next(iter(exc.errors()[0]["loc"]), ""))
+        labels = {
+            "title": "عنوان (حداکثر ۱۲۰ حرف)",
+            "note": "یادداشت (حداکثر ۵۰۰ حرف)",
+            "text": "متن",
+            "username": "نام کاربری",
+            "budget": "بودجه",
+            "cpm": "CPM",
+        }
+        raise AppError(
+            f"{labels.get(field, 'اطلاعات آگهی')} نامعتبر است.", code="validation_error", status_code=422
+        ) from None
     ph = None
     if photo is not None and photo.filename:
         content = await photo.read()
@@ -160,6 +188,6 @@ async def create_ad(
         if (photo.content_type or "") not in ("image/jpeg", "image/png"):
             raise AppError("عکس باید JPG یا PNG باشد.")
         ph = (photo.filename, content, photo.content_type or "image/jpeg")
-    ad = await ads.create(s, acc, body.model_dump(), ph)
+    ad, warning = await ads.create(s, acc, body.model_dump(), ph)
     await s.commit()
-    return {"ad_id": ad.ad_id, "message": f"آگهی {ad.ad_id} ساخته شد و برای بررسی تلگرام فرستاده شد."}
+    return {"ad_id": ad.ad_id, **_delivery(ad, f"آگهی {ad.ad_id} ساخته شد.", warning)}

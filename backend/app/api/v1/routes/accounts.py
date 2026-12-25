@@ -7,9 +7,9 @@ from sqlalchemy import func, select
 from app.api.deps import AccountDep, Auth, Session
 from app.core import crypto
 from app.core.errors import AppError
-from app.models import Job, Proposal
+from app.models import AppSetting, Job, Proposal
 from app.schemas.requests import AccountCreateIn, AccountUpdateIn, BotConnectionIn, KillIn, SyncIn, TelegramTokenIn
-from app.services import accounts, actions, analysis, app_settings, bot_diag, metrics, sync
+from app.services import accounts, actions, analysis, app_settings, bot_diag, bulk, metrics, sync
 from app.workers.scheduler import KINDS, scheduler
 
 router = APIRouter(prefix="/accounts", tags=["accounts"], dependencies=[Auth])
@@ -62,6 +62,9 @@ async def update_account(body: AccountUpdateIn, acc: AccountDep, s: Session) -> 
 
 @router.delete("/{slug}", status_code=204)
 async def delete_account(acc: AccountDep, s: Session) -> Response:
+    cap = await s.get(AppSetting, bulk.CAP_KEY + str(acc.id))
+    if cap is not None:
+        await s.delete(cap)
     await s.delete(acc)
     await s.commit()
     return Response(status_code=204)

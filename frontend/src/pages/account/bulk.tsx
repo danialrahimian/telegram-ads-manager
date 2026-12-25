@@ -137,11 +137,12 @@ function OperationList({ account }: { account: Account }) {
 }
 
 function Counts({ op }: { op: BulkOperation }) {
-  const order = ["pending", "submitted", "in_review", "approved", "retired", "declined", "failed", "skipped"] as const;
+  const order = ["pending", "submitted", "ready_for_review", "in_review", "approved", "retired", "declined", "failed", "skipped"] as const;
   const labels: Record<string, string> = {
     pending: "در انتظار",
     submitted: "ارسال‌شده",
     in_review: "در بررسی",
+    ready_for_review: "ارسال‌نشده",
     approved: "تأیید",
     retired: "بازنشسته",
     declined: "رد",

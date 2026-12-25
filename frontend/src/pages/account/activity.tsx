@@ -72,7 +72,7 @@ export default function ActivityPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">صف کارها</CardTitle>
-              <CardDescription>توقف، فعال‌سازی، برداشت و شارژ — به ترتیب اجرا</CardDescription>
+              <CardDescription>اقدام‌ها و نتیجه‌ی بررسی آگهی‌ها در تلگرام</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
               {pending.length === 0 && done.length === 0 && (

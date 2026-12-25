@@ -105,12 +105,12 @@ export function AccountLayout() {
             <PauseCircleIcon />
             <AlertTitle>اجرای خودکار متوقف است</AlertTitle>
             <AlertDescription>
-              پیشنهادها ساخته می‌شوند ولی هیچ کاری اجرا نمی‌شود. از صفحه‌ی تنظیمات دوباره روشنش کنید.
+              ساخت پیشنهاد و اجرای اقدام‌ها به‌جز توقف آگهی غیرفعال است. از صفحه‌ی تنظیمات دوباره روشنش کنید.
             </AlertDescription>
           </Alert>
         )}
 
-        <Outlet />
+        <Outlet key={slug} />
       </div>
     </Ctx.Provider>
   );

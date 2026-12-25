@@ -39,10 +39,12 @@ export default function AdNewPage() {
   const [note, setNote] = useState("");
   const [userpic, setUserpic] = useState(false);
   const [photo, setPhoto] = useState<File | null>(null);
+  // getRandomValues also works on self-hosted HTTP dashboards.
+  const [requestId] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
   const [busy, setBusy] = useState(false);
   const replace = params.get("replace");
 
-  useEffect(() => setCpm(String(kind === "bot" ? st.default_cpm_bot : st.default_cpm_channel)), [kind, st]);
+  useEffect(() => setCpm(String(kind === "bot" ? st.default_cpm_bot : st.default_cpm_channel)), [kind, st.default_cpm_bot, st.default_cpm_channel]);
   useEffect(() => {
     if (variantId === "none") return;
     const v = texts.data?.find((t) => String(t.id) === variantId);
@@ -54,7 +56,9 @@ export default function AdNewPage() {
     if (!account.bot.username) return "";
     return `https://t.me/${account.bot.username}${tag ? `?start=${tag.start_code}` : ""}`;
   }, [account.bot.username, tag]);
-  const tooLong = text.length > 160;
+  const length = Array.from(text.trim()).length;
+  const tooLong = length > 160;
+  const badUsername = !/^@?[A-Za-z0-9_]{4,32}$/.test(username.trim());
   const maxBudget = st.topup_max_per_ad * 5;
   const minBudget = st.min_initial_budget ?? 1;
   const budgetError =
@@ -67,13 +71,13 @@ export default function AdNewPage() {
           : undefined;
   const photoAllowed = supportsPhoto({ placement: kind === "channel" ? "channel_post" : "bot_banner" });
   const valid =
-    /^@?[A-Za-z0-9_]{4,32}$/.test(username.trim()) &&
+    !badUsername &&
     text.trim().length > 0 &&
     !tooLong &&
     Number(cpm) > 0 &&
     Number(budget) >= minBudget &&
     Number(budget) <= maxBudget &&
-    !!account.bot.username;
+    !!account.bot.username && !account.automation_paused;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,6 +88,7 @@ export default function AdNewPage() {
       fd.append(
         "payload",
         JSON.stringify({
+          request_id: requestId,
           kind,
           username: username.trim(),
           text: text.trim(),
@@ -98,8 +103,9 @@ export default function AdNewPage() {
         }),
       );
       if (photo && photoAllowed) fd.append("photo", photo);
-      const res = await api.post<{ ad_id: number; message: string }>(`${accountApi(account.slug)}/ads`, fd);
-      toast.success(res.message);
+      const res = await api.post<{ ad_id: number; message: string; warning?: string }>(`${accountApi(account.slug)}/ads`, fd);
+      if (res.warning) toast.warning(res.warning);
+      else toast.success(res.message);
       await qc.invalidateQueries({ queryKey: keys.acc(account.slug) });
       nav(`/accounts/${account.slug}/ads/${res.ad_id}`);
     } catch (err) {
@@ -118,7 +124,9 @@ export default function AdNewPage() {
       </Button>
       <PageHeader
         title={replace ? `آگهی جایگزین برای #${replace}` : "آگهی جدید"}
-        description="آگهی با بودجه‌ی اولیه ساخته و برای بررسی تلگرام فرستاده می‌شود. لینک آن به ربات همین حساب است."
+        description={replace
+          ? "پس از تأیید آگهی جدید توسط تلگرام، آگهی قبلی متوقف و بایگانی می‌شود و بودجه‌ی باقی‌مانده به حساب برمی‌گردد."
+          : "آگهی با بودجه‌ی اولیه ساخته و برای بررسی تلگرام فرستاده می‌شود. لینک آن به ربات همین حساب است."}
       />
       {!account.bot.username && (
         <Alert variant="warning">
@@ -163,6 +171,7 @@ export default function AdNewPage() {
             <Field
               label={kind === "channel" ? "نام کاربری کانال" : "نام کاربری ربات"}
               htmlFor="username"
+              error={username.trim() && badUsername ? "نام کاربری را با حروف انگلیسی، عدد و زیرخط وارد کنید." : undefined}
               hint="کانال یا رباتی که آگهی در آن نمایش داده می‌شود"
             >
               <Input
@@ -203,9 +212,9 @@ export default function AdNewPage() {
               label="متن آگهی"
               htmlFor="text"
               error={tooLong ? "متن آگهی تلگرام حداکثر ۱۶۰ حرف است." : undefined}
-              hint={<span className="num">{num(text.length)} / ۱۶۰</span>}
+              hint={<span className="num">{num(length)} / ۱۶۰</span>}
             >
-              <Textarea id="text" rows={4} value={text} onChange={(e) => setText(e.target.value)} aria-invalid={tooLong} />
+              <Textarea id="text" rows={4} value={text} onChange={(e) => { setText(e.target.value); setVariantId("none"); }} aria-invalid={tooLong} />
             </Field>
             <Field label="برچسب رفرال (برای ردیابی فروش)" hint="هر آگهی را با لینک دعوت یک حساب معرف جدا بسازید تا فروشش جدا دیده شود.">
               <Select value={tagId} onValueChange={setTagId}>
@@ -279,10 +288,10 @@ export default function AdNewPage() {
               />
             </Field>
             <Field label="عنوان داخلی (اختیاری)" htmlFor="title">
-              <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} />
+              <Input id="title" maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} />
             </Field>
             <Field label="یادداشت (اختیاری)" htmlFor="note">
-              <Input id="note" value={note} onChange={(e) => setNote(e.target.value)} />
+              <Input id="note" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
             </Field>
           </CardContent>
         </Card>

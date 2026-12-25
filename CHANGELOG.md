@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- New ad forms use a separate request ID per draft. Retrying a saved draft returns the existing ad, including after a photo upload or when that purchase used the last of the balance. Validation errors now identify the field.
+- Choosing a library text in the edit dialog fills the actual ad text. A confirmed, ignored JSON edit of a running ad gets one form retry. Each account keeps its own API test results. Run the edit probe again if the account used a special format or pause setting before this update.
+- The dashboard and bulk operations distinguish ads waiting to be sent from ads under review. Direct changes have a review history on the ad page. A failed submission displays a warning, and an approved edit is checked against the requested text and link.
+- Direct replacements now wait for Telegram approval before the previous ad is paused, its budget withdrawn and the ad archived. The first batch uses the balance read at confirmation. A stale sync cannot undo a concurrent panel edit or hide an ad created during the sync.
+- The worker claims one job at a time. After a restart it resumes interrupted review submissions and flags other interrupted writes for manual verification. Failed balance reads no longer cause a fresh purchase.
+- Invalid links no longer interrupt rule checks. Bulk settings reject zero-sized batches. Backups made in the same second retain separate files.
+
 ## v2.2.4 — the source checked against the Telegram Ads API documentation
 
 - **Replacement ads reach the same audience.** A replacement used to copy only the listed channels or bots. Ads targeting channels by language or topic, excluded channels or topics, user demographics or search queries were refused, and a channel list lost its exclusions. Telegram's whole target is now copied into the new ad: languages, topics (included, excluded, "all topics"), channels (included, excluded; @username, or the numeric id this account already uses), countries, locations, audiences (included, excluded), device, the political-channel options and search queries. A replacement is still refused when part of the target cannot be named, so the audience never changes.

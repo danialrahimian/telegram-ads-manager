@@ -44,6 +44,10 @@ import type { AdRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const JOB_STATUS: Record<string, { label: string; variant: "success" | "warning" | "destructive" | "secondary" | "info" }> = {
+  in_review: { label: "در بررسی", variant: "info" },
+  ready_for_review: { label: "ارسال‌نشده", variant: "warning" },
+  approved: { label: "تأیید شد", variant: "success" },
+  declined: { label: "رد شد", variant: "destructive" },
   queued: { label: "در صف", variant: "info" },
   running: { label: "در حال اجرا", variant: "info" },
   done: { label: "انجام شد", variant: "success" },
@@ -57,6 +61,8 @@ const JOB_KIND: Record<string, string> = {
   resume: "فعال‌سازی",
   create_ad: "ساخت آگهی جایگزین",
   edit_ad: "ویرایش آگهی",
+  submit_review: "ارسال برای بررسی",
+  check_review: "نتیجه‌ی بررسی تلگرام",
   delete_ad: "حذف آگهی",
 };
 const BUDGET_KIND: Record<string, string> = {
@@ -141,10 +147,17 @@ export default function AdDetailPage() {
         </Alert>
       )}
 
-      {ad.decline_reason && (
+      {ad.status === "ready_for_review" && (
+        <Alert variant="warning">
+          <AlertTitle>آگهی هنوز برای بررسی ارسال نشده است</AlertTitle>
+          <AlertDescription>از منوی «اقدام‌ها»، «ارسال برای بررسی تلگرام» را انتخاب کنید.</AlertDescription>
+        </Alert>
+      )}
+
+      {ad.status === "declined" && (
         <Alert variant="destructive">
           <AlertTitle>دلیل رد شدن</AlertTitle>
-          <AlertDescription>{ad.decline_reason}</AlertDescription>
+          <AlertDescription>{ad.decline_reason || "تلگرام دلیلی اعلام نکرده است."}</AlertDescription>
         </Alert>
       )}
 
@@ -255,7 +268,7 @@ export default function AdDetailPage() {
                     {JOB_KIND[j.kind] ?? j.kind}
                     {j.amount ? <span className="num"> · {money(j.amount, cur)}</span> : null}
                   </div>
-                  <div className="truncate text-xs text-muted-foreground">
+                  <div className="wrap-anywhere text-xs text-muted-foreground">
                     {dateTime(j.created_ts)} {j.result && `· ${j.result}`}
                   </div>
                 </div>
@@ -336,7 +349,8 @@ function EditAdDialog({ ad, onClose }: { ad: AdRow; onClose: () => void }) {
     invalidate: [keys.acc(account.slug)],
     onSuccess: onClose,
   });
-  const tooLong = text.length > 160;
+  const length = Array.from(text.trim()).length;
+  const tooLong = length > 160;
 
   const submit = () => {
     const body: Record<string, unknown> = {};
@@ -347,7 +361,7 @@ function EditAdDialog({ ad, onClose }: { ad: AdRow; onClose: () => void }) {
       else body.tag_id = newTag;
     }
     const newVar = variantId === "none" ? null : Number(variantId);
-    if (newVar !== ad.variant_id && newVar !== null) body.variant_id = newVar;
+    if (newVar !== ad.variant_id) body.variant_id = newVar;
     if (note !== (ad.note ?? "")) body.note = note;
     if (Object.keys(body).length === 0) return onClose();
     save.mutate(body);
@@ -368,9 +382,9 @@ function EditAdDialog({ ad, onClose }: { ad: AdRow; onClose: () => void }) {
             label="متن آگهی"
             htmlFor="ad-text"
             error={tooLong ? "متن بیشتر از ۱۶۰ حرف است." : undefined}
-            hint={<span className="num">{num(text.length)} / ۱۶۰</span>}
+            hint={<span className="num">{num(length)} / ۱۶۰</span>}
           >
-            <Textarea id="ad-text" rows={4} value={text} onChange={(e) => setText(e.target.value)} aria-invalid={tooLong} />
+            <Textarea id="ad-text" rows={4} value={text} onChange={(e) => { setText(e.target.value); setVariantId("none"); }} aria-invalid={tooLong} />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="برچسب رفرال" hint="لینک آگهی به ?start=کد این برچسب تغییر می‌کند">
@@ -389,7 +403,11 @@ function EditAdDialog({ ad, onClose }: { ad: AdRow; onClose: () => void }) {
               </Select>
             </Field>
             <Field label="متن کتابخانه" hint="برای مقایسه‌ی عملکرد متن‌ها">
-              <Select value={variantId} onValueChange={setVariantId}>
+              <Select value={variantId} onValueChange={(id) => {
+                setVariantId(id);
+                const variant = texts.data?.find((v) => String(v.id) === id);
+                if (variant) setText(variant.text);
+              }}>
                 <SelectTrigger className="w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -405,14 +423,14 @@ function EditAdDialog({ ad, onClose }: { ad: AdRow; onClose: () => void }) {
             </Field>
           </div>
           <Field label="یادداشت" htmlFor="ad-note">
-            <Input id="ad-note" value={note} onChange={(e) => setNote(e.target.value)} />
+            <Input id="ad-note" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
           </Field>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             انصراف
           </Button>
-          <Button onClick={submit} disabled={save.isPending || tooLong} className={cn(remote && "bg-warning text-black hover:bg-warning/90")}>
+          <Button onClick={submit} disabled={save.isPending || tooLong || (!length && !!ad.text)} className={cn(remote && "bg-warning text-black hover:bg-warning/90")}>
             {remote ? "ذخیره و ارسال برای بررسی" : "ذخیره"}
           </Button>
         </DialogFooter>
