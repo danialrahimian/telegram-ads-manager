@@ -24,7 +24,7 @@ const EDIT_FORMAT_LABEL: Record<string, string> = {
   json: "JSON",
   form: "فرم (x-www-form-urlencoded)",
   query: "پارامتر آدرس (query string)",
-  none: "اعمال نمی‌شود؛ فقط جایگزینی",
+  none: "روی آگهی آزمایش‌شده اعمال نشد",
   unknown: "آزمایش نشده",
 };
 
@@ -67,7 +67,7 @@ export function EditProbe({ account, ad }: { account: Account; ad: AdRow }) {
             <DialogDescription>
               اگر بعد از ویرایش، تلگرام «ok» داد ولی متن آگهی عوض نشد، این آزمایش همان ویرایش را با هر سه روش مستند API
               (JSON، فرم، پارامتر آدرس) می‌فرستد و بعد از هر بار آگهی را از تلگرام می‌خواند. اولین روشی که متن را واقعاً عوض
-              کند برای همه‌ی ویرایش‌های بعدی ذخیره می‌شود.
+              کند برای ویرایش‌های بعدی همین حساب ذخیره می‌شود.
             </DialogDescription>
           </DialogHeader>
           {!result ? (

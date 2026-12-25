@@ -44,6 +44,8 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH"
 
+export TGADS_CRON_DIR="$WORK/cron.d"
+mkdir -p "$TGADS_CRON_DIR"
 export INSTALL_DIR="$WORK/opt/tgads" BIN_PATH="$WORK/bin-installed/tgads" LEGACY_DIR="$WORK/opt/psychonet-ads" \
   LEGACY_BIN="$WORK/legacy-bin" TGADS_RAW_BASE="https://raw.test" TGADS_API_BASE="https://api.test"
 mkdir -p "$(dirname "$BIN_PATH")" "$LEGACY_DIR"
@@ -67,6 +69,7 @@ check ".env is private"                 '[ "$(stat -c %a "$INSTALL_DIR/.env")" =
 check "old stack stopped"               'grep -q "psychonet-ads.*down" "$LOG"'
 check "old CLI removed"                 '[ ! -e "$LEGACY_BIN" ]'
 check "stack started"                   'grep -q "tgads/docker-compose.yml up -d" "$LOG"'
+check "cron installed"                  '[ -f "$TGADS_CRON_DIR/tgads" ]'
 check "cli installed"                   '[ -x "$BIN_PATH" ]'
 check "summary printed"                 'grep -q "https://old.example.com" "$WORK/out.txt"'
 
@@ -92,7 +95,8 @@ check "password changed"                '[ "$(envv ADMIN_PASSWORD)" = another-pa
 bash "$ROOT/install.sh" password "short" > /dev/null 2>&1 && r=1 || r=0
 check "short password refused"          '[ $r -eq 0 ]'
 echo "changed" > "$INSTALL_DIR/data/app.db"
-bash "$ROOT/install.sh" restore "$B" --yes > /dev/null 2>&1 || true
+bash "$ROOT/install.sh" restore "$B" --yes
+check "original backup preserved"       '[ "$(tar -xOzf "$B" app.db)" = sqlite-bytes ]'
 check "restore brings the db back"      '[ "$(cat "$INSTALL_DIR/data/app.db")" = sqlite-bytes ]'
 bash "$ROOT/install.sh" update --version v2.0.1 > /dev/null 2>&1
 check "update pins the new image"       '[ "$(envv APP_IMAGE)" = ghcr.io/danialrahimian/telegram-ads:2.0.1 ]'

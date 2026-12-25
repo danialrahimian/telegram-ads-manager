@@ -18,6 +18,7 @@ LEGACY_BIN="${LEGACY_BIN:-/usr/local/bin/psychonet-ads}"
 RAW="${TGADS_RAW_BASE:-https://raw.githubusercontent.com/$REPO}"   # overridable for testing
 API="${TGADS_API_BASE:-https://api.github.com/repos/$REPO}"
 HEALTH_URL="${TGADS_HEALTH_URL:-http://127.0.0.1:8000/healthz}"
+CRON_DIR="${TGADS_CRON_DIR:-/etc/cron.d}"
 KEEP_BACKUPS=14
 
 # ---------- output ----------
@@ -176,10 +177,10 @@ ensure_docker() {
 }
 
 install_backup_cron() {
-  [ -d /etc/cron.d ] || return 0
+  [ -d "$CRON_DIR" ] || return 0
   printf '%s\n' "SHELL=/bin/bash" "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-    "30 3 * * * root $BIN_PATH backup --quiet >/dev/null 2>&1" > "/etc/cron.d/$APP"
-  chmod 644 "/etc/cron.d/$APP"
+    "30 3 * * * root $BIN_PATH backup --quiet >/dev/null 2>&1" > "$CRON_DIR/$APP"
+  chmod 644 "$CRON_DIR/$APP"
 }
 
 # v1 (psychonet-ads) -> v2: carry over the domain, password and Telegram Ads token, stop the old stack.
@@ -194,7 +195,7 @@ migrate_legacy() {
   if [ -f "$LEGACY_DIR/docker-compose.yml" ]; then
     docker compose --project-directory "$LEGACY_DIR" -f "$LEGACY_DIR/docker-compose.yml" down --remove-orphans >/dev/null 2>&1 || true
   fi
-  rm -f "$LEGACY_BIN" /etc/cron.d/psychonet-ads
+  rm -f "$LEGACY_BIN" "$CRON_DIR/psychonet-ads"
   ok "Old version stopped (its data stays in $LEGACY_DIR; delete it when you no longer need it)"
 }
 
@@ -355,9 +356,12 @@ cmd_backup() {
     rm -rf "$tmp"; warn "No database yet; nothing to back up."; return 1
   fi
   cp "$INSTALL_DIR/.env" "$tmp/env"
-  file="$INSTALL_DIR/backups/$APP-$stamp.tar.gz"
-  tar -czf "$file" -C "$tmp" app.db env
-  chmod 600 "$file"; rm -rf "$tmp"
+  # Two backups in the same second (including the pre-restore backup) must not overwrite each other.
+  file="$(mktemp "$INSTALL_DIR/backups/$APP-$stamp-XXXXXX.tar.gz")"
+  if ! tar -czf "$file" -C "$tmp" app.db env; then
+    rm -f "$file"; rm -rf "$tmp"; return 1
+  fi
+  rm -rf "$tmp"
   # shellcheck disable=SC2012
   ls -1t "$INSTALL_DIR/backups/$APP-"*.tar.gz 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
   [ -n "$quiet" ] || ok "Backup: $file  (contains the encryption key and secrets; keep it private)"
@@ -368,7 +372,7 @@ cmd_restore() {
   local file="${1:-}" tmp key
   [ -n "$file" ] && [ -f "$file" ] || die "Usage: $APP restore <backup.tar.gz>   (backups are in $INSTALL_DIR/backups)"
   tmp="$(mktemp -d)"
-  tar -xzf "$file" -C "$tmp" app.db env 2>/dev/null || tar -xzf "$file" -C "$tmp" app.db 2>/dev/null \
+  tar --no-same-owner -xzf "$file" -C "$tmp" app.db env 2>/dev/null || tar --no-same-owner -xzf "$file" -C "$tmp" app.db 2>/dev/null \
     || { rm -rf "$tmp"; die "Not a $APP backup: $file"; }
   confirm "Replace the current database with $file? (a backup of the current one is made first)" || { rm -rf "$tmp"; echo "Cancelled."; exit 0; }
   cmd_backup --quiet || true
@@ -405,7 +409,7 @@ cmd_uninstall() {
   need_root; need_installed
   confirm "Stop and remove $APP? (ads on Telegram are not touched)" || { echo "Cancelled."; exit 0; }
   compose down --remove-orphans || true
-  rm -f "$BIN_PATH" "/etc/cron.d/$APP"
+  rm -f "$BIN_PATH" "$CRON_DIR/$APP"
   if [ -z "$ASSUME_YES" ] && confirm "Also delete the database and backups in $INSTALL_DIR? This cannot be undone"; then
     rm -rf "$INSTALL_DIR"
     ok "Removed everything"

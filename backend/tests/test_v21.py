@@ -280,7 +280,7 @@ async def test_bulk_photo_capability_unknown_one_ad_test(api, tg_mock):
     op_id = (await api.post(f"{A}/bulk", json={**body, "confirm": True})).json()["id"]
     await _drain()
     item = (await _items(op_id))[0]
-    assert "تأیید نکرد" in item.error
+    assert item.status == "failed" and "تأیید نکرد" in item.error
     cap = (await api.get(f"{A}/bulk/capabilities")).json()
     assert cap["edit_photo"] == "unknown"
 

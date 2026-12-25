@@ -19,7 +19,7 @@ from app.core.errors import register_error_handlers
 from app.core.logging import get_logger, setup_logging
 from app.db.migrate import upgrade_to_head
 from app.db.session import dispose_engine, session_scope
-from app.services import accounts, app_settings
+from app.services import accounts, actions, app_settings
 from app.workers.scheduler import scheduler
 
 log = get_logger("app")
@@ -35,6 +35,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if not settings.problems():
             await accounts.import_legacy_token(s)
     if settings.scheduler_enabled and not settings.problems():
+        await actions.recover_interrupted()
         scheduler.start()
     log.info("started %s %s", settings.app_name, settings.app_version)
     yield

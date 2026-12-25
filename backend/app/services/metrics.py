@@ -512,8 +512,9 @@ async def summary(s: AsyncSession, acc: Account) -> dict[str, Any]:
         await s.execute(
             select(
                 func.sum(case((and_(Ad.status == "active", Ad.is_paused.is_(False)), 1), else_=0)),
-                func.sum(case((Ad.status.in_(("in_review", "ready_for_review")), 1), else_=0)),
+                func.sum(case((Ad.status == "in_review", 1), else_=0)),
                 func.sum(case((Ad.status == "declined", 1), else_=0)),
+                func.sum(case((Ad.status == "ready_for_review", 1), else_=0)),
                 func.count(Ad.id),
             ).where(Ad.account_id == acc.id, Ad.gone.is_(False), Ad.archived.is_(False))
         )
@@ -522,7 +523,8 @@ async def summary(s: AsyncSession, acc: Account) -> dict[str, Any]:
         "running": int(counts[0] or 0),
         "review": int(counts[1] or 0),
         "declined": int(counts[2] or 0),
-        "total": int(counts[3] or 0),
+        "ready": int(counts[3] or 0),
+        "total": int(counts[4] or 0),
     }
     idle = (
         await s.execute(

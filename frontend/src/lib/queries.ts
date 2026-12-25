@@ -270,7 +270,9 @@ export function useAction<TVars = void, TRes = unknown>(opts: ActionOptions<TVar
         typeof opts.success === "function"
           ? opts.success(res, vars)
           : (opts.success ?? (res as { message?: string } | undefined)?.message ?? null);
-      if (msg) toast.success(msg);
+      const warning = (res as { warning?: string } | undefined)?.warning;
+      if (warning) toast.warning(warning);
+      else if (msg) toast.success(msg);
       opts.onSuccess?.(res, vars);
       await Promise.all((opts.invalidate ?? []).map((k) => qc.invalidateQueries({ queryKey: k })));
     },

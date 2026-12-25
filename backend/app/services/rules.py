@@ -214,7 +214,7 @@ async def _generate(s: AsyncSession, acc: Account) -> dict[str, Any]:
             BulkItem.account_id == acc.id,
             BulkOperation.status == "running",
             or_(
-                BulkItem.status.in_(("pending", "submitted", "in_review")),
+                BulkItem.status.in_(("pending", "submitted", "in_review", "ready_for_review")),
                 and_(BulkItem.status == "approved", BulkItem.step != "done"),
             ),
         )
